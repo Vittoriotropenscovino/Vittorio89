@@ -94,6 +94,23 @@ const TripForm: React.FC<TripFormProps & { itineraries?: Itinerary[] }> = ({ vis
         if (target !== null) formScrollRef.current?.scrollTo({ y: target, animated: true });
     }, [revealTitle, detailsY, titleBox, formScrollH]);
 
+    // 1.4.0 block N (seen on the S25 in landscape): when the form opens Android puts the
+    // cursor in the title and the scroll moves by itself to show it, hiding "Where have
+    // you been?". Right after opening the form goes back to the top, unless the user has
+    // already moved it.
+    const userMovedForm = useRef(false);
+    useEffect(() => {
+        if (!visible) return;
+        userMovedForm.current = false;
+        const toTop = () => {
+            if (!userMovedForm.current && formScrollY.current > 0) {
+                formScrollRef.current?.scrollTo({ y: 0, animated: false });
+            }
+        };
+        const timers = [150, 450, 900].map((ms) => setTimeout(toTop, ms));
+        return () => timers.forEach(clearTimeout);
+    }, [visible]);
+
     useEffect(() => {
         if (editTrip && visible) {
             setTitle(editTrip.title);
@@ -256,6 +273,7 @@ const TripForm: React.FC<TripFormProps & { itineraries?: Itinerary[] }> = ({ vis
                     setFoundCountryCode(String((httpResult as any).countryCode || ''));
                 }
                 if (!title) setTitle(locationQuery);
+                userMovedForm.current = true;
                 setRevealTitle((n) => n + 1);
                 return;
             }
@@ -579,6 +597,7 @@ const TripForm: React.FC<TripFormProps & { itineraries?: Itinerary[] }> = ({ vis
                         <ScrollView ref={formScrollRef} style={[styles.scrollContent, dynamicStyles.scrollContent]} testID="trip-form-scroll"
                             onLayout={(e) => setFormScrollH(e.nativeEvent.layout.height)}
                             onScroll={(e) => { formScrollY.current = e.nativeEvent.contentOffset.y; }} scrollEventThrottle={64}
+                            onScrollBeginDrag={() => { userMovedForm.current = true; }}
                             showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
                             {/* Location Search */}
                             <View style={styles.section}>

@@ -76,3 +76,11 @@ describe('trip form on a short screen', () => {
         expect(src).toMatch(/ref=\{formScrollRef\}/);
     });
 });
+
+describe('trip form opens at the top', () => {
+    it('goes back to the top right after opening unless the user moved it (S25 landscape)', () => {
+        const src = read('src/components/TripForm.tsx');
+        expect(src).toMatch(/onScrollBeginDrag=\{\(\) => \{ userMovedForm\.current = true; \}\}/);
+        expect(src).toMatch(/scrollTo\(\{ y: 0, animated: false \}\)/);
+    });
+});
