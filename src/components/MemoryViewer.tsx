@@ -136,28 +136,31 @@ const MemoryViewer: React.FC<MemoryViewerProps> = ({ trip, visible, onClose, onD
     const hasMedia = trip.media && trip.media.length > 0;
 
     // Every button with its written label (1.4.0). In portrait they get their own
-    // row under the title; in landscape they stay next to it.
+    // row under the title, icon above the word so the word gets the whole button
+    // width; in landscape they stay next to it. Labels stay on one line and shrink
+    // a little when needed («Compartilhar» with the font at 130%).
+    const fitLabel = { numberOfLines: 1, adjustsFontSizeToFit: true, minimumFontScale: 0.7 } as const;
     const actionButtons = (
         <View style={[styles.headerActions, portrait && styles.headerActionsPortrait]}>
             <TouchableOpacity onPress={handleShare} style={[styles.actionBtn, portrait && styles.actionBtnPortrait]} accessibilityRole="button">
                 <Ionicons name="share-outline" size={18} color="#00d4ff" />
-                <Text style={[styles.actionText, { color: '#00d4ff' }]}>{t('share') as string}</Text>
+                <Text {...fitLabel} style={[styles.actionText, styles.actionTextFit, { color: '#00d4ff' }]}>{t('share') as string}</Text>
             </TouchableOpacity>
             {onEdit && (
                 <TouchableOpacity onPress={() => { onEdit(trip); onClose(); }} style={[styles.actionBtn, portrait && styles.actionBtnPortrait]} accessibilityRole="button">
                     <Ionicons name="create-outline" size={18} color="#60A5FA" />
-                    <Text style={[styles.actionText, { color: '#60A5FA' }]}>{t('edit') as string}</Text>
+                    <Text {...fitLabel} style={[styles.actionText, styles.actionTextFit, { color: '#60A5FA' }]}>{t('edit') as string}</Text>
                 </TouchableOpacity>
             )}
             {onDelete && (
                 <TouchableOpacity testID="trip-delete" onPress={handleDelete} style={[styles.actionBtn, styles.deleteBtn, portrait && styles.actionBtnPortrait]} accessibilityRole="button">
                     <Ionicons name="trash-outline" size={18} color="#EF4444" />
-                    <Text style={[styles.actionText, { color: '#EF4444' }]}>{t('delete') as string}</Text>
+                    <Text {...fitLabel} style={[styles.actionText, styles.actionTextFit, { color: '#EF4444' }]}>{t('delete') as string}</Text>
                 </TouchableOpacity>
             )}
             <TouchableOpacity testID="trip-close" onPress={onClose} style={[styles.closeBtn, portrait && styles.actionBtnPortrait]} accessibilityRole="button">
                 <Ionicons name="close" size={18} color="#fff" />
-                <Text style={styles.actionText}>{t('close') as string}</Text>
+                <Text {...fitLabel} style={[styles.actionText, styles.actionTextFit]}>{t('close') as string}</Text>
             </TouchableOpacity>
         </View>
     );
@@ -264,7 +267,8 @@ const styles = StyleSheet.create({
     notesText: { color: '#6B7280', fontSize: 12, fontStyle: 'italic', marginTop: 4 },
     headerActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
     headerActionsPortrait: { marginTop: 10, justifyContent: 'space-between' },
-    actionBtnPortrait: { flex: 1, justifyContent: 'center', paddingHorizontal: 4 },
+    actionBtnPortrait: { flex: 1, flexDirection: 'column', justifyContent: 'center', gap: 3, paddingVertical: 7, paddingHorizontal: 4 },
+    actionTextFit: { maxWidth: '100%', textAlign: 'center' },
     actionText: { color: '#fff', fontSize: 12, fontWeight: '700' },
     actionBtn: {
         flexDirection: 'row', alignItems: 'center', gap: 5,
