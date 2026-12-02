@@ -7,7 +7,7 @@
  */
 
 import React, { useRef, useEffect, useCallback, useMemo, useState } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, ActivityIndicator, Platform } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, ActivityIndicator, Platform, AppState } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { Asset } from 'expo-asset';
 import * as FileSystem from 'expo-file-system/legacy';
@@ -95,6 +95,22 @@ const ORIGIN_WHITELIST = ['https://unpkg.com', 'https://cdn.jsdelivr.net', 'abou
 
 const READY_TIMEOUT_MS = 15000;
 
+/**
+ * 1.4.1: the black globe. Once, back from ~16 s in the background, the globe
+ * stayed black: the page had lost its graphics (WebGL context) or the WebView's
+ * page process had been closed by the system. Now the page is loaded again when:
+ * - the page says its graphics are lost ('contextLost');
+ * - Android closes the page process (onRenderProcessGone), iOS likewise;
+ * - back in the foreground, the page does not answer a check from a drawing
+ *   frame within PONG_TIMEOUT_MS, or answers that its graphics are lost.
+ * At most MAX_RELOADS in RELOAD_WINDOW_MS: after that the usual "try again"
+ * message is shown instead of reloading forever.
+ */
+const PING_DELAY_MS = 800;
+const PONG_TIMEOUT_MS = 6000;
+const MAX_RELOADS = 3;
+const RELOAD_WINDOW_MS = 60000;
+
 function EarthGlobe({ trips, clusteredPins, onPinClick, onCountryClick, targetCoordinates, homeLocation, itineraries, showTravelLines, visitedCountries, flythroughStops, selectedTripId, recenterOn }: EarthGlobeProps) {
   const { t } = useApp();
   const webViewRef = useRef<WebView>(null);
@@ -108,6 +124,13 @@ function EarthGlobe({ trips, clusteredPins, onPinClick, onCountryClick, targetCo
   const [globeReady, setGlobeReady] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const readyTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  // 1.4.1: changing the key mounts a brand-new WebView (see remountGlobe).
+  const [webViewKey, setWebViewKey] = useState(0);
+  const reloadTimes = useRef<number[]>([]);
+  const pingTimer = useRef<NodeJS.Timeout | null>(null);
+  const pongTimer = useRef<NodeJS.Timeout | null>(null);
+  const pingId = useRef(0);
+  const reloadWhenBack = useRef(false);
 
   // Keep refs in sync so message handler always has latest data
   useEffect(() => { clusteredPinsRef.current = clusteredPins; }, [clusteredPins]);
@@ -123,23 +146,7 @@ function EarthGlobe({ trips, clusteredPins, onPinClick, onCountryClick, targetCo
   }, [globeHtml]);
 
   // Timeout: if WebView doesn't send "ready" within 15s, show error
-  useEffect(() => {
-    readyTimeoutRef.current = setTimeout(() => {
-      if (!isReady.current) {
-        setLoadError(true);
-        console.error('[TravelSphere] Globe WebView failed to load within 15s');
-      }
-    }, READY_TIMEOUT_MS);
-    return () => {
-      if (readyTimeoutRef.current) clearTimeout(readyTimeoutRef.current);
-    };
-  }, []);
-
-  const retryLoad = useCallback(() => {
-    setLoadError(false);
-    setGlobeReady(false);
-    isReady.current = false;
-    webViewRef.current?.reload();
+  const armReadyTimeout = useCallback(() => {
     if (readyTimeoutRef.current) clearTimeout(readyTimeoutRef.current);
     readyTimeoutRef.current = setTimeout(() => {
       if (!isReady.current) {
@@ -148,6 +155,59 @@ function EarthGlobe({ trips, clusteredPins, onPinClick, onCountryClick, targetCo
       }
     }, READY_TIMEOUT_MS);
   }, []);
+
+  useEffect(() => {
+    armReadyTimeout();
+    return () => {
+      if (readyTimeoutRef.current) clearTimeout(readyTimeoutRef.current);
+    };
+  }, [armReadyTimeout]);
+
+  const clearPing = useCallback(() => {
+    if (pingTimer.current) clearTimeout(pingTimer.current);
+    if (pongTimer.current) clearTimeout(pongTimer.current);
+    pingTimer.current = null;
+    pongTimer.current = null;
+  }, []);
+
+  // 1.4.1: a brand-new WebView (a reload is not enough when the page process is
+  // gone). The trips, countries and settings are sent again on 'ready'.
+  const freshWebView = useCallback(() => {
+    clearPing();
+    isReady.current = false;
+    setGlobeReady(false);
+    setLoadError(false);
+    pendingPins.current = clusteredPinsRef.current;
+    setWebViewKey((k) => k + 1);
+    armReadyTimeout();
+  }, [armReadyTimeout, clearPing]);
+
+  // Automatic reload (black globe), limited so that it can never loop.
+  const remountGlobe = useCallback((why: string) => {
+    const now = Date.now();
+    reloadTimes.current = reloadTimes.current.filter((at) => now - at < RELOAD_WINDOW_MS);
+    if (reloadTimes.current.length >= MAX_RELOADS) {
+      console.warn('[TravelSphere] globe keeps failing, asking the user:', why);
+      clearPing();
+      setLoadError(true);
+      return;
+    }
+    reloadTimes.current.push(now);
+    console.warn('[TravelSphere] globe reloaded:', why);
+    freshWebView();
+  }, [freshWebView, clearPing]);
+
+  // In the background a new page could lose its graphics again: wait until the
+  // app is back in the foreground.
+  const reloadSoon = useCallback((why: string) => {
+    if (AppState.currentState === 'active') remountGlobe(why);
+    else reloadWhenBack.current = true;
+  }, [remountGlobe]);
+
+  const retryLoad = useCallback(() => {
+    reloadTimes.current = [];
+    freshWebView();
+  }, [freshWebView]);
 
   const webViewSource = useMemo(() => {
     if (!globeHtml) return null;
@@ -173,6 +233,40 @@ function EarthGlobe({ trips, clusteredPins, onPinClick, onCountryClick, targetCo
     webViewRef.current?.injectJavaScript(js);
     setTimeout(() => webViewRef.current?.injectJavaScript(js), 400);
   }, []);
+
+  // 1.4.1: back in the foreground, measure again and check that the page still
+  // draws (see the note on PING_DELAY_MS). Not while it is still starting.
+  useEffect(() => {
+    let wasAway = false;
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'background') {
+        wasAway = true;
+        clearPing();
+        return;
+      }
+      if (state !== 'active') return;
+      if (reloadWhenBack.current) {
+        reloadWhenBack.current = false;
+        wasAway = false;
+        remountGlobe('graphics lost in the background');
+        return;
+      }
+      if (!wasAway) return;
+      wasAway = false;
+      clearPing();
+      pingTimer.current = setTimeout(() => {
+        if (!isReady.current) return;
+        refit();
+        const id = ++pingId.current;
+        sendToWebView({ type: 'ping', id });
+        pongTimer.current = setTimeout(() => remountGlobe('no answer after the background'), PONG_TIMEOUT_MS);
+      }, PING_DELAY_MS);
+    });
+    return () => {
+      sub.remove();
+      clearPing();
+    };
+  }, [refit, sendToWebView, remountGlobe, clearPing]);
 
   const pinData = useCallback((pins: ClusteredPin[]) => pins.map((p) => ({
     id: p.id,
@@ -296,6 +390,13 @@ function EarthGlobe({ trips, clusteredPins, onPinClick, onCountryClick, targetCo
             sendToWebView({ type: 'setView', lat: start.latitude, lng: start.longitude });
           }
           pendingPins.current = null;
+        } else if (data.type === 'pong') {
+          if (data.id !== pingId.current) return;
+          if (pongTimer.current) clearTimeout(pongTimer.current);
+          pongTimer.current = null;
+          if (data.lost) remountGlobe('graphics lost (check)');
+        } else if (data.type === 'contextLost') {
+          reloadSoon('graphics lost');
         } else if (data.type === 'countryClick' && typeof data.code === 'string') {
           onCountryClickRef.current?.(data.code);
         } else if (data.type === 'pinClick') {
@@ -320,7 +421,7 @@ function EarthGlobe({ trips, clusteredPins, onPinClick, onCountryClick, targetCo
         console.warn('[TravelSphere] WebView message parse error:', e);
       }
     },
-    [clusteredPins, onPinClick, sendToWebView, homeLocation, showTravelLines, visitedCountries, targetCoordinates, pinData, itineraryData]
+    [clusteredPins, onPinClick, sendToWebView, homeLocation, showTravelLines, visitedCountries, targetCoordinates, pinData, itineraryData, remountGlobe, reloadSoon]
   );
 
   useEffect(() => {
@@ -347,10 +448,14 @@ function EarthGlobe({ trips, clusteredPins, onPinClick, onCountryClick, targetCo
   return (
     <View style={styles.container} onLayout={refit}>
       <WebView
+        key={webViewKey}
         ref={webViewRef}
         source={webViewSource}
         style={styles.webview}
         onMessage={handleMessage}
+        // 1.4.1: the system closed the page process (black globe): new WebView.
+        onRenderProcessGone={() => reloadSoon('page process gone')}
+        onContentProcessDidTerminate={() => reloadSoon('page process gone')}
         // emulator test build only: lets the PC inspect the globe page (never in store builds)
         webviewDebuggingEnabled={process.env.EXPO_PUBLIC_ROTAZIONE_LIBERA === '1'}
         javaScriptEnabled

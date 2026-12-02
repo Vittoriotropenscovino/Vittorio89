@@ -364,6 +364,11 @@ function go(countries){
     document.addEventListener('message',onMsg);
     window.addEventListener('message',onMsg);
 
+    // 1.4.1: when the system takes the graphics memory back (long time in the
+    // background, phone short of memory) the globe stays black for good. Tell
+    // the app, which loads the page again.
+    try{globe.renderer().domElement.addEventListener('webglcontextlost',function(){S({type:'contextLost'});},false);}catch(e){}
+
     _ready=true;
     setTimeout(function(){if(dbg)dbg.style.display='none';},2000);
     S({type:'ready'});
@@ -425,6 +430,9 @@ function handleCmd(d){
   else if(d.type==='zoomHome'&&globe){var hp=globe.pointOfView();var ha=homeAltitude();if(hp.altitude<ha-0.05)globe.pointOfView({lat:hp.lat,lng:hp.lng,altitude:ha},1000);}
   else if(d.type==='clearSelection'){_selectedPinId=null;renderPins();}
   else if(d.type==='flythrough')startFlythrough(d.stops);
+  // 1.4.1: check asked by the app when it comes back to the foreground. The
+  // answer leaves from a drawing frame, so it also proves the page still draws.
+  else if(d.type==='ping'){requestAnimationFrame(function(){var lost=false;try{lost=globe.renderer().getContext().isContextLost();}catch(pe){}S({type:'pong',id:d.id,lost:lost});});}
   else if(d.type==='cleanup'){if(_scanAnimId)cancelAnimationFrame(_scanAnimId);if(globe){try{globe.scene().traverse(function(o){if(o.geometry)o.geometry.dispose();if(o.material){if(o.material.map)o.material.map.dispose();o.material.dispose();}});}catch(ce){}}}
   }catch(ex){S({type:'log',message:'CMD_ERR:'+ex.message});}
 }
